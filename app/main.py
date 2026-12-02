@@ -1,4 +1,4 @@
-"""FastAPI application for the costume-panel re-labelling (补签) service."""
+"""FastAPI application: costume-panel re-labelling (补签) and repair dispatch (送修)."""
 
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from sqlalchemy.orm import Session
 
 from . import services
 from .db import create_db_engine, create_session_factory, get_db, init_db
+from .repair_routes import router as repair_router
 from .schemas import (
     BatchCreate,
     BatchDetail,
@@ -39,6 +40,36 @@ TAGS = [
         "name": "揭签",
         "description": "确认揭掉待揭签，释放其占用的裁片和片位。",
     },
+    {
+        "name": "送修登记",
+        "description": (
+            "按裁片临时号一次登记同批实物：哪些片固定在衣身上（固定片）、"
+            "已缝好的接缝及其两端临时号；可补登记接缝、查看批次与审计事件。"
+        ),
+    },
+    {
+        "name": "接缝开合",
+        "description": (
+            "现场登记接缝开合：open=开缝，closed=复缝（合缝）。"
+            "任一端裁片正在送修单中时禁止登记。"
+        ),
+    },
+    {
+        "name": "送修查询",
+        "description": (
+            "按目标裁片临时号列出当前经闭合接缝仍缝在一起的整组；"
+            "组内有固定片时给出从目标经闭合接缝连回衣身的路径，"
+            "并标出需断开的衣身连接接缝。"
+        ),
+    },
+    {
+        "name": "送修单",
+        "description": (
+            "确认送修以入账时的接缝状态为准：整组仍连衣身则 409 退回（不建单）；"
+            "已脱开才为整组开一张送修单（RX-xxxxxx）。送修中的片不能开缝、复缝或另开单。"
+            "凭当前单号整组归还并保留组内接缝；归还后可再送修，旧单不能归还新一轮的片。"
+        ),
+    },
 ]
 
 
@@ -53,31 +84,49 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(
-    title="戏服裁片补签 API",
-    version="1.0.0",
+    title="戏服裁片补签与送修 API",
+    version="1.1.0",
     description=(
-        "服装组找回可拆裁片的纸样编号。\n\n"
-        "**判定规则**\n"
+        "服装组裁片管理服务，包含两个相互独立的子系统：\n\n"
+        "**一、补签（找回纸样编号）**\n"
         "- 两处缝边长度差都在全批共用容差（含边界）内，才可配对。\n"
         "- 整批必须一片一位（完全匹配）；任一裁片或片位落空即停发。\n"
         "- 只给在**每一种**整批配法中都对应同一片位的裁片发签。\n"
         "- 复测可更正裁片尺寸；已发签的归属若无法再唯一证实，列为待揭。\n"
         "- 待揭签仍占用裁片和片位，确认揭掉才释放。\n\n"
-        "**演示顺序**：`POST /demo/batches` 生成示例批次（录入即按入账尺寸发签）"
-        " → `POST /batches/{id}/issue` 重新发签（可补发复测后新证实的裁片）"
+        "**二、送修（按实际取下范围整组送修）**\n"
+        "- `POST /repair/batches` 按裁片临时号一次登记固定在衣身上的片与已缝接缝。\n"
+        "- `POST /repair/seams/{id}/state` 现场登记接缝开合（open 开缝 / closed 复缝）。\n"
+        "- `GET /repair/batches/{id}/pieces/{temp_no}/group` 列出仍与目标片缝在一起的整组；"
+        "组内有固定片时返回从目标连回衣身的路径。\n"
+        "- `POST /repair/batches/{id}/orders` 确认送修以**入账时接缝状态**为准："
+        "还连着衣身返回 409 退回（附路径，不建单）；已脱开才给整组开一张 `RX-xxxxxx` 送修单。\n"
+        "- 送修中的片不能开缝、复缝或另开单；`POST /repair/orders/{order_no}/return` "
+        "凭当前单号整组归还并保留组内接缝；归还后可再送修，旧单不能归还新一轮送修的片。\n"
+        "- 按批次加锁、SQLite WAL：核对 A 批范围时，B 批仍可登记开合。\n\n"
+        "**补签演示顺序**：`POST /demo/batches` → `POST /batches/{id}/issue`"
         " → `PATCH /batches/{id}/pieces/{piece_id}` 复测"
-        " → `POST /tags/{tag_id}/reveal` 揭签。"
+        " → `POST /tags/{tag_id}/reveal` 揭签。\n\n"
+        "**送修演示顺序**：`POST /repair/demo` → 查 `Y-01` 整组与回衣身路径"
+        " → 直接确认送修（仍连衣身，409 退回）→ 把接缝 `J-01` 置为 open"
+        " → 再次确认开单 → 尝试动接缝/另开单（409）→ 凭单号归还"
+        " → `J-01` 复缝 closed → 再开缝、再送修、用旧单归还被拒、用新单归还成功。"
     ),
     openapi_tags=TAGS,
     lifespan=lifespan,
 )
+
+app.include_router(repair_router)
 
 
 @app.exception_handler(services.ServiceError)
 async def _service_error_handler(request: Request, exc: services.ServiceError):
     from fastapi.responses import JSONResponse
 
-    return JSONResponse(status_code=exc.status_code, content={"detail": exc.message})
+    content: dict = {"detail": exc.message}
+    if exc.details:
+        content["details"] = exc.details
+    return JSONResponse(status_code=exc.status_code, content=content)
 
 
 @app.get("/", include_in_schema=False)

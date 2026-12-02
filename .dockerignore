@@ -1,0 +1,25 @@
+# VCS / CI
+.git/
+.gitignore
+
+# Python caches
+**__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Local SQLite runtime files (the container uses the /data volume)
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+relabel.db
+
+# Test / local artifacts
+tests/
+README.md
+DELIVERY.md
+scripts/

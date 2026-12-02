@@ -49,10 +49,18 @@ ACTIVE_STATUSES = ("issued", "pending")
 class ServiceError(Exception):
     """A business-rule violation mapped to an HTTP status by the API layer."""
 
-    def __init__(self, message: str, status_code: int = 409) -> None:
+    def __init__(
+        self,
+        message: str,
+        status_code: int = 409,
+        details: dict | None = None,
+    ) -> None:
         super().__init__(message)
         self.message = message
         self.status_code = status_code
+        # Optional structured payload (e.g. the group/path that blocked a
+        # repair order) returned as ``details`` in the error response.
+        self.details = details
 
 
 # --------------------------------------------------------------------------- #
